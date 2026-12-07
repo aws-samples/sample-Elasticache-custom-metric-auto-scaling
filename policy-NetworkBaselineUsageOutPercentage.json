@@ -1,0 +1,15 @@
+{
+  "TargetValue": 20,
+  "CustomizedMetricSpecification": {
+    "MetricName": "NetworkBaselineUsageOutPercentage",
+    "Namespace": "Custom/ElastiCache",
+    "Dimensions": [
+      { "Name": "ReplicationGroupId", "Value": "ec-autoscale-demo" }
+    ],
+    "Statistic": "Average",
+    "Unit": "Percent"
+  },
+  "ScaleOutCooldown": 300,
+  "ScaleInCooldown": 900,
+  "DisableScaleIn": false
+}

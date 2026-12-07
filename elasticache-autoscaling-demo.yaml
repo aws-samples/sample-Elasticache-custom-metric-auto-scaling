@@ -1,0 +1,473 @@
+AWSTemplateFormatVersion: "2010-09-09"
+Description: >-
+  Demo environment for target tracking auto scaling of Amazon ElastiCache for
+  Valkey or Redis OSS on NetworkBaselineUsageOutPercentage. You incur charges
+  for these resources.
+
+Parameters:
+  Engine:
+    Type: String
+    Default: valkey
+    AllowedValues: [valkey, redis]
+    Description: Use valkey for ElastiCache for Valkey or redis for ElastiCache for Redis OSS.
+  ReplicationGroupId:
+    Type: String
+    Default: ec-autoscale-demo
+    AllowedPattern: "^[a-z][a-z0-9-]{0,38}[a-z0-9]$"
+    Description: Replication group ID. It must be unique in the account and Region.
+  CacheNodeType:
+    Type: String
+    Default: cache.m7g.large
+    AllowedValues:
+      - cache.m7g.large
+      - cache.m7g.xlarge
+      - cache.r7g.large
+      - cache.r7g.xlarge
+    Description: Node type for the cluster. Each allowed type supports ElastiCache auto scaling.
+  LatestAl2023AmiId:
+    Type: AWS::SSM::Parameter::Value<AWS::EC2::Image::Id>
+    Default: /aws/service/ami-amazon-linux-latest/al2023-ami-kernel-default-x86_64
+
+Mappings:
+  EngineSettings:
+    valkey:
+      EngineVersion: "9.1"
+      ParameterGroup: default.valkey9.cluster.on
+    redis:
+      EngineVersion: "7.1"
+      ParameterGroup: default.redis7.cluster.on
+
+Resources:
+  Vpc:
+    Type: AWS::EC2::VPC
+    Properties:
+      CidrBlock: 10.20.0.0/16
+      EnableDnsSupport: true
+      EnableDnsHostnames: true
+      Tags:
+        - Key: Name
+          Value: !Sub "${AWS::StackName}-vpc"
+
+  InternetGateway:
+    Type: AWS::EC2::InternetGateway
+
+  GatewayAttachment:
+    Type: AWS::EC2::VPCGatewayAttachment
+    Properties:
+      VpcId: !Ref Vpc
+      InternetGatewayId: !Ref InternetGateway
+
+  PublicSubnetA:
+    Type: AWS::EC2::Subnet
+    Properties:
+      VpcId: !Ref Vpc
+      CidrBlock: 10.20.0.0/24
+      AvailabilityZone: !Select [0, !GetAZs ""]
+      MapPublicIpOnLaunch: true
+
+  PublicSubnetB:
+    Type: AWS::EC2::Subnet
+    Properties:
+      VpcId: !Ref Vpc
+      CidrBlock: 10.20.1.0/24
+      AvailabilityZone: !Select [1, !GetAZs ""]
+      MapPublicIpOnLaunch: true
+
+  PrivateSubnetA:
+    Type: AWS::EC2::Subnet
+    Properties:
+      VpcId: !Ref Vpc
+      CidrBlock: 10.20.10.0/24
+      AvailabilityZone: !Select [0, !GetAZs ""]
+
+  PrivateSubnetB:
+    Type: AWS::EC2::Subnet
+    Properties:
+      VpcId: !Ref Vpc
+      CidrBlock: 10.20.11.0/24
+      AvailabilityZone: !Select [1, !GetAZs ""]
+
+  PublicRouteTable:
+    Type: AWS::EC2::RouteTable
+    Properties:
+      VpcId: !Ref Vpc
+
+  PublicRoute:
+    Type: AWS::EC2::Route
+    DependsOn: GatewayAttachment
+    Properties:
+      RouteTableId: !Ref PublicRouteTable
+      DestinationCidrBlock: 0.0.0.0/0
+      GatewayId: !Ref InternetGateway
+
+  PublicSubnetARouteTableAssociation:
+    Type: AWS::EC2::SubnetRouteTableAssociation
+    Properties:
+      SubnetId: !Ref PublicSubnetA
+      RouteTableId: !Ref PublicRouteTable
+
+  PublicSubnetBRouteTableAssociation:
+    Type: AWS::EC2::SubnetRouteTableAssociation
+    Properties:
+      SubnetId: !Ref PublicSubnetB
+      RouteTableId: !Ref PublicRouteTable
+
+  NatGatewayEip:
+    Type: AWS::EC2::EIP
+    DependsOn: GatewayAttachment
+    Properties:
+      Domain: vpc
+
+  NatGateway:
+    Type: AWS::EC2::NatGateway
+    Properties:
+      AllocationId: !GetAtt NatGatewayEip.AllocationId
+      SubnetId: !Ref PublicSubnetA
+
+  PrivateRouteTable:
+    Type: AWS::EC2::RouteTable
+    Properties:
+      VpcId: !Ref Vpc
+
+  PrivateRoute:
+    Type: AWS::EC2::Route
+    Properties:
+      RouteTableId: !Ref PrivateRouteTable
+      DestinationCidrBlock: 0.0.0.0/0
+      NatGatewayId: !Ref NatGateway
+
+  PrivateSubnetARouteTableAssociation:
+    Type: AWS::EC2::SubnetRouteTableAssociation
+    Properties:
+      SubnetId: !Ref PrivateSubnetA
+      RouteTableId: !Ref PrivateRouteTable
+
+  PrivateSubnetBRouteTableAssociation:
+    Type: AWS::EC2::SubnetRouteTableAssociation
+    Properties:
+      SubnetId: !Ref PrivateSubnetB
+      RouteTableId: !Ref PrivateRouteTable
+
+  LoadGeneratorSecurityGroup:
+    Type: AWS::EC2::SecurityGroup
+    Properties:
+      GroupDescription: Load generator with no inbound rules. Access is through Session Manager.
+      VpcId: !Ref Vpc
+
+  CacheSecurityGroup:
+    Type: AWS::EC2::SecurityGroup
+    Properties:
+      GroupDescription: Allows port 6379 from the load generator only.
+      VpcId: !Ref Vpc
+      SecurityGroupIngress:
+        - IpProtocol: tcp
+          FromPort: 6379
+          ToPort: 6379
+          SourceSecurityGroupId: !GetAtt LoadGeneratorSecurityGroup.GroupId
+          Description: Valkey or Redis OSS traffic from the load generator
+
+  CacheSubnetGroup:
+    Type: AWS::ElastiCache::SubnetGroup
+    Properties:
+      Description: Private subnets for the demo cluster
+      SubnetIds: [!Ref PrivateSubnetA, !Ref PrivateSubnetB]
+
+  ReplicationGroup:
+    Type: AWS::ElastiCache::ReplicationGroup
+    Metadata:
+      checkov:
+        skip:
+          - id: CKV_AWS_31
+            comment: Demo cluster with test data only. Only the load generator security group can reach port 6379.
+    Properties:
+      ReplicationGroupId: !Ref ReplicationGroupId
+      ReplicationGroupDescription: Cluster mode enabled demo for custom metric auto scaling
+      Engine: !Ref Engine
+      EngineVersion: !FindInMap [EngineSettings, !Ref Engine, EngineVersion]
+      CacheParameterGroupName: !FindInMap [EngineSettings, !Ref Engine, ParameterGroup]
+      CacheNodeType: !Ref CacheNodeType
+      NumNodeGroups: 2
+      ReplicasPerNodeGroup: 1
+      AutomaticFailoverEnabled: true
+      MultiAZEnabled: true
+      TransitEncryptionEnabled: true
+      AtRestEncryptionEnabled: true
+      Port: 6379
+      CacheSubnetGroupName: !Ref CacheSubnetGroup
+      SecurityGroupIds: [!GetAtt CacheSecurityGroup.GroupId]
+
+  LoadGeneratorRole:
+    Type: AWS::IAM::Role
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Effect: Allow
+            Principal:
+              Service: ec2.amazonaws.com
+            Action: sts:AssumeRole
+      ManagedPolicyArns:
+        - !Sub "arn:${AWS::Partition}:iam::aws:policy/AmazonSSMManagedInstanceCore"
+
+  LoadGeneratorInstanceProfile:
+    Type: AWS::IAM::InstanceProfile
+    Properties:
+      Roles: [!Ref LoadGeneratorRole]
+
+  LoadGeneratorInstance:
+    Type: AWS::EC2::Instance
+    DependsOn: PrivateRoute
+    Properties:
+      ImageId: !Ref LatestAl2023AmiId
+      InstanceType: c6i.xlarge
+      IamInstanceProfile: !Ref LoadGeneratorInstanceProfile
+      SubnetId: !Ref PrivateSubnetA
+      SecurityGroupIds: [!GetAtt LoadGeneratorSecurityGroup.GroupId]
+      MetadataOptions:
+        HttpTokens: required
+      Tags:
+        - Key: Name
+          Value: !Sub "${AWS::StackName}-loadgen"
+      UserData:
+        Fn::Base64: !Sub |
+          #!/bin/bash
+          set -ex
+          dnf install -y python3-pip
+          pip3 install valkey==6.1.1
+          cat > /etc/profile.d/ecload.sh <<EOF
+          export CLUSTER_ENDPOINT=${ReplicationGroup.ConfigurationEndPoint.Address}
+          EOF
+
+  MetricPublisherLogKey:
+    Type: AWS::KMS::Key
+    Properties:
+      Description: Encrypts the log group of the metric publisher function
+      EnableKeyRotation: true
+      PendingWindowInDays: 7
+      KeyPolicy:
+        Version: "2012-10-17"
+        Statement:
+          - Sid: AllowAccountToManageKey
+            Effect: Allow
+            Principal:
+              AWS: !Sub "arn:${AWS::Partition}:iam::${AWS::AccountId}:root"
+            Action: kms:*
+            Resource: "*"
+          - Sid: AllowCloudWatchLogsForThisLogGroup
+            Effect: Allow
+            Principal:
+              Service: !Sub "logs.${AWS::Region}.amazonaws.com"
+            Action:
+              - kms:Encrypt
+              - kms:Decrypt
+              - kms:ReEncrypt*
+              - kms:GenerateDataKey*
+              - kms:Describe*
+            Resource: "*"
+            Condition:
+              ArnEquals:
+                kms:EncryptionContext:aws:logs:arn: !Sub "arn:${AWS::Partition}:logs:${AWS::Region}:${AWS::AccountId}:log-group:/aws/lambda/${AWS::StackName}-metric-publisher"
+
+  MetricPublisherLogGroup:
+    Type: AWS::Logs::LogGroup
+    Properties:
+      LogGroupName: !Sub "/aws/lambda/${AWS::StackName}-metric-publisher"
+      RetentionInDays: 7
+      KmsKeyId: !GetAtt MetricPublisherLogKey.Arn
+
+  MetricPublisherRole:
+    Type: AWS::IAM::Role
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Effect: Allow
+            Principal:
+              Service: lambda.amazonaws.com
+            Action: sts:AssumeRole
+      ManagedPolicyArns:
+        - !Sub "arn:${AWS::Partition}:iam::aws:policy/service-role/AWSLambdaBasicExecutionRole"
+      Policies:
+        - PolicyName: publish-shard-metric
+          PolicyDocument:
+            Version: "2012-10-17"
+            Statement:
+              # The function reads the shard list of the demo replication group only.
+              - Effect: Allow
+                Action: elasticache:DescribeReplicationGroups
+                Resource: !Sub "arn:${AWS::Partition}:elasticache:${AWS::Region}:${AWS::AccountId}:replicationgroup:${ReplicationGroupId}"
+              # Standard CloudWatch metrics have no resource ARN, so GetMetricData
+              # and PutMetricData require "*". The condition limits PutMetricData
+              # to the Custom/ElastiCache namespace.
+              - Effect: Allow
+                Action: cloudwatch:GetMetricData
+                Resource: "*"
+              - Effect: Allow
+                Action: cloudwatch:PutMetricData
+                Resource: "*"
+                Condition:
+                  StringEquals:
+                    cloudwatch:namespace: Custom/ElastiCache
+              - Effect: Allow
+                Action:
+                  - kms:Encrypt
+                  - kms:Decrypt
+                  - kms:ReEncrypt*
+                  - kms:GenerateDataKey*
+                  - kms:Describe*
+                Resource: !GetAtt MetricPublisherLogKey.Arn
+                Condition:
+                  StringEquals:
+                    kms:ViaService: !Sub "logs.${AWS::Region}.amazonaws.com"
+
+  MetricPublisherFunction:
+    Type: AWS::Lambda::Function
+    Metadata:
+      checkov:
+        skip:
+          - id: CKV_AWS_117
+            comment: The function calls only the CloudWatch and ElastiCache APIs and doesn't connect to the cluster.
+          - id: CKV_AWS_115
+            comment: EventBridge invokes the function once a minute, and runs don't overlap.
+          - id: CKV_AWS_116
+            comment: Each run is independent, and the next run replaces a failed one.
+          - id: CKV_AWS_173
+            comment: The environment variables hold no secrets, and Lambda encrypts them with an AWS managed key.
+    Properties:
+      FunctionName: !Sub "${AWS::StackName}-metric-publisher"
+      Description: Publishes the average of the busiest node in each shard as a custom metric
+      Runtime: python3.12
+      Handler: index.handler
+      Timeout: 30
+      MemorySize: 128
+      Role: !GetAtt MetricPublisherRole.Arn
+      LoggingConfig:
+        LogGroup: !Ref MetricPublisherLogGroup
+      Environment:
+        Variables:
+          REPLICATION_GROUP_ID: !Ref ReplicationGroup
+          SOURCE_METRIC: NetworkBaselineUsageOutPercentage
+          TARGET_NAMESPACE: Custom/ElastiCache
+      Code:
+        ZipFile: |
+          """Publish the average of the busiest node in each shard as a custom metric."""
+          import datetime
+          import json
+          import os
+
+          import boto3
+
+          elasticache = boto3.client("elasticache")
+          cloudwatch = boto3.client("cloudwatch")
+
+          REPLICATION_GROUP_ID = os.environ["REPLICATION_GROUP_ID"]
+          SOURCE_METRIC = os.environ["SOURCE_METRIC"]
+          TARGET_NAMESPACE = os.environ["TARGET_NAMESPACE"]
+
+
+          def handler(event, context):
+              # Read the current shards and nodes, so new shards are included automatically.
+              group = elasticache.describe_replication_groups(
+                  ReplicationGroupId=REPLICATION_GROUP_ID
+              )["ReplicationGroups"][0]
+              queries, shard_of, skipped, queried = [], {}, [], []
+              for shard in group["NodeGroups"]:
+                  # During scaling, a shard that is being created or removed can be listed
+                  # without nodes, and a node can be listed without its IDs. Skip them.
+                  members = [
+                      m for m in shard.get("NodeGroupMembers", [])
+                      if m.get("CacheClusterId") and m.get("CacheNodeId")
+                  ]
+                  if not members:
+                      skipped.append(shard.get("NodeGroupId", "unknown"))
+                      continue
+                  queried.append(shard["NodeGroupId"])
+                  for member in members:
+                      query_id = f"n{len(queries)}"
+                      shard_of[query_id] = shard["NodeGroupId"]
+                      queries.append({
+                          "Id": query_id,
+                          "MetricStat": {
+                              "Metric": {
+                                  "Namespace": "AWS/ElastiCache",
+                                  "MetricName": SOURCE_METRIC,
+                                  "Dimensions": [
+                                      {"Name": "CacheClusterId", "Value": member["CacheClusterId"]},
+                                      {"Name": "CacheNodeId", "Value": member["CacheNodeId"]},
+                                  ],
+                              },
+                              "Period": 60,
+                              "Stat": "Average",
+                          },
+                      })
+
+              # Keep the highest latest value in each shard.
+              now = datetime.datetime.now(datetime.timezone.utc)
+              busiest = {}
+              for start in range(0, len(queries), 500):
+                  result = cloudwatch.get_metric_data(
+                      MetricDataQueries=queries[start:start + 500],
+                      StartTime=now - datetime.timedelta(minutes=5),
+                      EndTime=now,
+                      ScanBy="TimestampDescending",
+                  )
+                  for series in result["MetricDataResults"]:
+                      if series["Values"] and now - series["Timestamps"][0] <= datetime.timedelta(minutes=3):
+                          shard = shard_of[series["Id"]]
+                          busiest[shard] = max(busiest.get(shard, 0.0), series["Values"][0])
+
+              # A shard with nodes but no recent datapoints is left out of the average.
+              no_data = [s for s in queried if s not in busiest]
+              if not busiest:
+                  print(json.dumps({
+                      "published": False,
+                      "reason": "no node datapoints yet",
+                      "skipped_shards": skipped,
+                      "no_data_shards": no_data,
+                  }))
+                  return
+
+              value = sum(busiest.values()) / len(busiest)
+              cloudwatch.put_metric_data(
+                  Namespace=TARGET_NAMESPACE,
+                  MetricData=[{
+                      "MetricName": SOURCE_METRIC,
+                      "Dimensions": [{"Name": "ReplicationGroupId", "Value": REPLICATION_GROUP_ID}],
+                      "Timestamp": now,
+                      "Value": value,
+                      "Unit": "Percent",
+                  }],
+              )
+              print(json.dumps({
+                  "published": True,
+                  "value": round(value, 2),
+                  "busiest_by_shard": busiest,
+                  "skipped_shards": skipped,
+                  "no_data_shards": no_data,
+              }))
+
+  MetricPublisherSchedule:
+    Type: AWS::Events::Rule
+    Properties:
+      Description: Runs the metric publisher every minute
+      ScheduleExpression: rate(1 minute)
+      State: ENABLED
+      Targets:
+        - Arn: !GetAtt MetricPublisherFunction.Arn
+          Id: metric-publisher
+
+  MetricPublisherInvokePermission:
+    Type: AWS::Lambda::Permission
+    Properties:
+      FunctionName: !Ref MetricPublisherFunction
+      Action: lambda:InvokeFunction
+      Principal: events.amazonaws.com
+      SourceArn: !GetAtt MetricPublisherSchedule.Arn
+
+Outputs:
+  ConfigurationEndpoint:
+    Value: !GetAtt ReplicationGroup.ConfigurationEndPoint.Address
+  LoadGeneratorInstanceId:
+    Value: !Ref LoadGeneratorInstance
+  MetricPublisherFunctionName:
+    Value: !Ref MetricPublisherFunction
