@@ -2,7 +2,7 @@ AWSTemplateFormatVersion: "2010-09-09"
 Description: >-
   Demo environment for target tracking auto scaling of Amazon ElastiCache for
   Valkey or Redis OSS on NetworkBaselineUsageOutPercentage. You incur charges
-  for these resources.
+  for these resources. Use it only in a test account, not in production.
 
 Parameters:
   Engine:
@@ -13,7 +13,7 @@ Parameters:
   ReplicationGroupId:
     Type: String
     Default: ec-autoscale-demo
-    AllowedPattern: "^[a-z][a-z0-9-]{0,38}[a-z0-9]$"
+    AllowedPattern: "^(?!.*--)[a-z][a-z0-9-]{0,38}[a-z0-9]$"
     Description: Replication group ID. It must be unique in the account and Region.
   CacheNodeType:
     Type: String
@@ -308,17 +308,6 @@ Resources:
                 Condition:
                   StringEquals:
                     cloudwatch:namespace: Custom/ElastiCache
-              - Effect: Allow
-                Action:
-                  - kms:Encrypt
-                  - kms:Decrypt
-                  - kms:ReEncrypt*
-                  - kms:GenerateDataKey*
-                  - kms:Describe*
-                Resource: !GetAtt MetricPublisherLogKey.Arn
-                Condition:
-                  StringEquals:
-                    kms:ViaService: !Sub "logs.${AWS::Region}.amazonaws.com"
 
   MetricPublisherFunction:
     Type: AWS::Lambda::Function
@@ -347,6 +336,7 @@ Resources:
         Variables:
           REPLICATION_GROUP_ID: !Ref ReplicationGroup
           SOURCE_METRIC: NetworkBaselineUsageOutPercentage
+          TARGET_METRIC: BusiestNodeNetworkBaselineUsageOutPercentage
           TARGET_NAMESPACE: Custom/ElastiCache
       Code:
         ZipFile: |
@@ -362,6 +352,7 @@ Resources:
 
           REPLICATION_GROUP_ID = os.environ["REPLICATION_GROUP_ID"]
           SOURCE_METRIC = os.environ["SOURCE_METRIC"]
+          TARGET_METRIC = os.environ["TARGET_METRIC"]
           TARGET_NAMESPACE = os.environ["TARGET_NAMESPACE"]
 
 
@@ -431,7 +422,7 @@ Resources:
               cloudwatch.put_metric_data(
                   Namespace=TARGET_NAMESPACE,
                   MetricData=[{
-                      "MetricName": SOURCE_METRIC,
+                      "MetricName": TARGET_METRIC,
                       "Dimensions": [{"Name": "ReplicationGroupId", "Value": REPLICATION_GROUP_ID}],
                       "Timestamp": now,
                       "Value": value,

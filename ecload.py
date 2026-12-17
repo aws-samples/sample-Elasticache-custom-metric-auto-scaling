@@ -93,8 +93,9 @@ def main():
             mbps = (total - last) * 8 / 15 / 1_000_000
             last = total
             shards = primary_count(args)
+            per_primary = mbps / shards if shards else 0
             print(
-                f"{time.strftime('%H:%M:%S')} | {shards} shards | about {mbps / shards:,.0f} Mbps sent per primary"
+                f"{time.strftime('%H:%M:%S')} | {shards} shards | about {per_primary:,.0f} Mbps sent per primary"
                 f" | errors {errors.value}",
                 flush=True,
             )

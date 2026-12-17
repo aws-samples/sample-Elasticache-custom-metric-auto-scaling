@@ -4,7 +4,7 @@ This repository contains the sample code for the AWS Database Blog post [Auto sc
 
 ## How it works
 
-Amazon CloudWatch publishes `NetworkBaselineUsageOutPercentage` for each node, but a target tracking policy needs one value for the cluster. An Amazon EventBridge rule runs an AWS Lambda function every minute. The function finds the busiest node in each shard, averages those values across the shards, and publishes the result as the custom metric `NetworkBaselineUsageOutPercentage` in the `Custom/ElastiCache` namespace. A target tracking policy in AWS Application Auto Scaling tracks the custom metric and adds or removes shards.
+Amazon CloudWatch publishes `NetworkBaselineUsageOutPercentage` for each node, but a target tracking policy needs one value for the cluster. An Amazon EventBridge rule runs an AWS Lambda function every minute. The function finds the busiest node in each shard, averages those values across the shards, and publishes the result as the custom metric `BusiestNodeNetworkBaselineUsageOutPercentage` in the `Custom/ElastiCache` namespace. A target tracking policy in AWS Application Auto Scaling tracks the custom metric and adds or removes shards.
 
 ## Repository contents
 
@@ -49,7 +49,7 @@ aws cloudformation validate-template \
   --template-body file://elasticache-autoscaling-demo.yaml
 ```
 
-3. Deploy the template. To use ElastiCache for Redis OSS or a different node type, change the `Engine` or `CacheNodeType` parameter. The command returns when the stack is complete, after several minutes.
+3. Deploy the template. To use ElastiCache for Redis OSS or a different node type, change the `Engine` or `CacheNodeType` parameter. If you change the `ReplicationGroupId` parameter, also replace `ec-autoscale-demo` with the new ID in the `Value` field of `policy-NetworkBaselineUsageOutPercentage.json` and in the commands in this README and the blog post. The Lambda function publishes the custom metric with the replication group ID as its dimension, so the policy tracks a metric that never receives data if the two IDs don't match. The command returns when the stack is complete, after several minutes.
 
 ```bash
 aws cloudformation deploy \

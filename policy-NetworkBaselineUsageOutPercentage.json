@@ -1,7 +1,7 @@
 {
   "TargetValue": 20,
   "CustomizedMetricSpecification": {
-    "MetricName": "NetworkBaselineUsageOutPercentage",
+    "MetricName": "BusiestNodeNetworkBaselineUsageOutPercentage",
     "Namespace": "Custom/ElastiCache",
     "Dimensions": [
       { "Name": "ReplicationGroupId", "Value": "ec-autoscale-demo" }
