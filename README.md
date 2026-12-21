@@ -1,6 +1,6 @@
 # Custom metric auto scaling for Amazon ElastiCache for Valkey and Redis OSS
 
-This repository contains the sample code for the AWS Database Blog post [Auto scale Amazon ElastiCache for Valkey and Redis OSS on custom metrics](BLOG_POST_URL). The sample scales the shards of a cluster mode enabled Amazon ElastiCache for Valkey or Amazon ElastiCache for Redis OSS cluster on `NetworkBaselineUsageOutPercentage`. This metric reports the outbound network utilization of each node as a percentage of its baseline bandwidth. The predefined metrics for ElastiCache auto scaling track only CPU and memory, so a cluster can reach its bandwidth limit before a CPU or memory policy reacts.
+This repository contains the sample code for the AWS Database Blog post [Auto scale Amazon ElastiCache for Valkey and Redis OSS on custom metrics](https://aws.amazon.com/blogs/database/auto-scale-amazon-elasticache-for-valkey-and-redis-oss-on-custom-metrics/). The sample scales the shards of a cluster mode enabled Amazon ElastiCache for Valkey or Amazon ElastiCache for Redis OSS cluster on `NetworkBaselineUsageOutPercentage`. This metric reports the outbound network utilization of each node as a percentage of its baseline bandwidth. The predefined metrics for ElastiCache auto scaling track only CPU and memory, so a cluster can reach its bandwidth limit before a CPU or memory policy reacts.
 
 ## How it works
 
